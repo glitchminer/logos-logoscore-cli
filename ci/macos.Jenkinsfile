@@ -1,11 +1,11 @@
 #!/usr/bin/env groovy
 
-library 'status-jenkins-lib@v1.9.48'
+library 'status-jenkins-lib@v1.10.3'
 
 def isPRBuild = utils.isPRBuild()
 
 pipeline {
-  agent { label "macos && ${getArch()} && nix-2.33" }
+  agent { label "macos && aarch64 && nix" }
 
   options {
     timestamps()
@@ -19,39 +19,44 @@ pipeline {
     disableConcurrentBuilds(
       abortPrevious: isPRBuild
     )
-    /* Allows combined build to copy */
-    copyArtifactPermission('/logos/*')
+    copyArtifactPermission('/logos/logoscore-cli/*')
+  }
+
+  parameters {
+    string(
+      name: 'BRANCH',
+      description: 'Git branch to build.',
+      defaultValue: params.BRANCH ?: 'master'
+    )
   }
 
   environment {
-    PLATFORM = "macos/${getArch()}"
-    ARTIFACT = "pkg/${utils.pkgFilename(name: 'logos-logoscore-cli', type: 'macos', ext: 'tar.gz', arch: getArch())}"
+    PLATFORM = "macos/aarch64"
+    ARTIFACT = "pkg/logosctl-aarch64-macos.tar.gz"
   }
 
   stages {
     stage('Build') {
       steps { script {
-        nix.flake('cli-bundle-dir')
+        nix.flake('ctl-bundle-dir')
       } }
     }
 
     stage('Smoke Test') {
       steps {
-        sh 'result/bin/logoscore --version'
+        sh 'result/bin/logosctl --version'
       }
     }
 
     stage('Sign & Notarize') {
-      steps {
-        script {
-          logos.codesign(
-            dirPath: 'result',
-            outputPath: 'signed',
-            mode: 'both',
-            timeout: '30m'
-          )
-        }
-      }
+      steps { script {
+        logos.codesign(
+          dirPath: 'result',
+          outputPath: 'signed',
+          mode: 'both',
+          timeout: '30m'
+        )
+      } }
     }
 
     stage('Package') {
@@ -60,16 +65,11 @@ pipeline {
       }
     }
 
-    stage('Upload') {
-      steps { script {
-        env.PKG_URL = s5cmd.upload(env.ARTIFACT)
-        jenkins.setBuildDesc(TARGZ: env.PKG_URL)
-      } }
-    }
-
     stage('Archive') {
       steps { script {
-        archiveArtifacts(env.ARTIFACT)
+        archiveArtifacts(artifacts: env.ARTIFACT, allowEmptyArchive: false)
+        env.PKG_URL = "${env.BUILD_URL}artifact/${env.ARTIFACT}"
+        jenkins.setBuildDesc(TARGZ: env.PKG_URL)
       } }
     }
   }
@@ -81,12 +81,5 @@ pipeline {
       cleanWs(disableDeferredWipeout: true)
       dir(env.WORKSPACE_TMP) { deleteDir() }
     }
-  }
-}
-
-def getArch() {
-  def tokens = Thread.currentThread().getName().split('/')
-  for (def arch in ['x86_64', 'aarch64']) {
-    if (tokens.contains(arch)) { return arch }
   }
 }
